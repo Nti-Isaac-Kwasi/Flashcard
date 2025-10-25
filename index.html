@@ -1,0 +1,1030 @@
+<!DOCTYPE html>
+<!-- 'dark' class will be managed by JS -->
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Flashcard Pro - Offline Edition</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Load Dexie.js (for IndexedDB) -->
+    <script src="https://unpkg.com/dexie@3.2.2/dist/dexie.js"></script>
+    <!-- Load Google Font 'Inter' -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;900&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Inter', sans-serif; }
+
+        /* --- Animations & Transitions --- */
+        .flashcard-scene { perspective: 1000px; }
+        .flashcard { transform-style: preserve-3d; transition: transform 0.7s cubic-bezier(0.4, 0.0, 0.2, 1); }
+        .flashcard.is-flipped { transform: rotateY(180deg); }
+        .flashcard-face { backface-visibility: hidden; -webkit-backface-visibility: hidden; }
+        .flashcard-face--back { transform: rotateY(180deg); }
+
+        .form-section { transition: all 0.4s ease-in-out; overflow: hidden; max-height: 0; opacity: 0; }
+        .form-section.is-active { max-height: 500px; opacity: 1; }
+
+        @keyframes popIn { 0% { opacity: 0; transform: scale(0.9); } 100% { opacity: 1; transform: scale(1); } }
+        .card-pop-in { animation: popIn 0.3s ease-out forwards; }
+        
+        .modal { transition: opacity 0.3s ease-in-out; }
+        .modal-content { transition: transform 0.3s cubic-bezier(0.4, 0.0, 0.2, 1); transform: translateY(-50px); }
+        .modal:not(.hidden) .modal-content { transform: translateY(0); }
+        
+        @keyframes pulse-gradient { 0% { background-position: 0% 50%; } 50% { background-position: 100% 50%; } 100% { background-position: 0% 50%; } }
+        .pulse-gradient-bg { background: linear-gradient(-45deg, #60a5fa, #818cf8, #a78bfa, #f472b6); background-size: 400% 400%; animation: pulse-gradient 10s ease infinite; }
+        
+        .card-content::-webkit-scrollbar { width: 6px; }
+        .card-content::-webkit-scrollbar-track { background: transparent; }
+        .card-content::-webkit-scrollbar-thumb { background-color: #9ca3af; border-radius: 20px; }
+        .dark .card-content::-webkit-scrollbar-thumb { background-color: #4b5563; }
+
+        /* XP Bar */
+        .xp-bar-bg { background-color: #374151; /* gray-700 */ }
+        .xp-bar-fill {
+            background: linear-gradient(90deg, #3b82f6, #8b5cf6); /* blue-500 to purple-500 */
+            transition: width 0.5s ease-out;
+        }
+        
+        /* Toast Notifications */
+        @keyframes slideInFromRight {
+            from { transform: translateX(100%); opacity: 0; }
+            to { transform: translateX(0); opacity: 1; }
+        }
+        @keyframes fadeOut {
+            from { opacity: 1; }
+            to { opacity: 0; transform: translateY(-20px); }
+        }
+        .toast {
+            animation: slideInFromRight 0.5s cubic-bezier(0.215, 0.61, 0.355, 1) forwards;
+        }
+        .toast.is-fading {
+            animation: fadeOut 0.5s ease-out forwards;
+        }
+        
+        /* Streak Flame Animation */
+        @keyframes flicker {
+            0%, 100% { transform: scale(1); opacity: 1; }
+            50% { transform: scale(1.05); opacity: 0.9; }
+        }
+        .streak-flame.is-active {
+            animation: flicker 1.5s ease-in-out infinite;
+        }
+
+        /* Spinning Loader */
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+        .loader {
+            animation: spin 1s linear infinite;
+            border-width: 2px;
+            border-style: solid;
+            border-color: transparent;
+            border-top-color: white;
+            border-radius: 50%;
+            width: 1.25rem; /* w-5 */
+            height: 1.25rem; /* h-5 */
+            margin-right: 0.5rem; /* mr-2 */
+        }
+    </style>
+</head>
+<body class="bg-gray-100 dark:bg-gray-900 text-gray-900 dark:text-gray-100 font-inter antialiased min-h-screen transition-colors duration-300">
+
+    <!-- Toast Container -->
+    <div id="toast-container" class="fixed top-4 right-4 z-[100] w-full max-w-xs space-y-3"></div>
+
+    <div class="container mx-auto max-w-4xl p-4 py-8">
+        
+        <!-- Header -->
+        <header class="text-center mb-8 relative">
+            <div class="flex items-center justify-center space-x-3">
+                <svg class="w-12 h-12 text-blue-500" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" /></svg>
+                <h1 class="text-4xl md:text-5xl font-extrabold text-gray-900 dark:text-white">Flashcard Pro</h1>
+            </div>
+            <p class="text-lg text-gray-600 dark:text-gray-400 mt-2">Your Offline Study Companion.</p>
+            
+            <!-- NEW: Dark Mode Toggle -->
+            <button id="dark-mode-toggle" title="Toggle Dark Mode" class="absolute top-0 right-0 p-3 rounded-full text-gray-500 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 transition-all transform hover:scale-110 active:scale-95">
+                <!-- Sun Icon -->
+                <svg id="theme-icon-light" class="w-6 h-6 hidden" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3v2.25m6.364.386l-1.591 1.591M21 12h-2.25m-.386 6.364l-1.591-1.591M12 18.75V21m-6.364-.386l1.591-1.591M3 12H.75m.386-6.364l1.591 1.591M12 12a2.25 2.25 0 01-2.25-2.25A2.25 2.25 0 0112 7.5s0 0 0 0a2.25 2.25 0 012.25 2.25A2.25 2.25 0 0112 12z" /></svg>
+                <!-- Moon Icon -->
+                <svg id="theme-icon-dark" class="w-6 h-6 hidden" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M21.752 15.002A9.718 9.718 0 0118 15.75c-5.385 0-9.75-4.365-9.75-9.75 0-1.33.266-2.597.748-3.752A9.753 9.753 0 003 11.25C3 16.635 7.365 21 12.75 21a9.753 9.753 0 009.002-5.998z" /></svg>
+            </button>
+        </header>
+        
+        <!-- Gamification Stats Bar -->
+        <section id="gamification-bar" class="bg-white dark:bg-gray-800 rounded-2xl shadow-xl p-5 mb-10 transition-all duration-300 flex flex-col sm:flex-row sm:items-center sm:justify-between space-y-4 sm:space-y-0">
+            <!-- Level -->
+            <div class="flex items-center space-x-3">
+                <div class="flex-shrink-0 w-12 h-12 rounded-full bg-gradient-to-r from-blue-500 to-purple-500 flex items-center justify-center shadow-lg">
+                    <span id="stat-level" class="text-white text-xl font-bold">1</span>
+                </div>
+                <div>
+                    <span class="text-sm text-gray-500 dark:text-gray-400">Level</span>
+                    <p class="text-lg font-bold text-gray-900 dark:text-white">Beginner</p>
+                </div>
+            </div>
+            
+            <!-- XP Bar -->
+            <div class="flex-1 sm:px-6">
+                <div class="flex justify-between text-sm font-medium text-gray-600 dark:text-gray-400 mb-1">
+                    <span>XP Progress</span>
+                    <span id="stat-xp" class="text-gray-900 dark:text-white">0 / 100</span>
+                </div>
+                <div class="w-full xp-bar-bg rounded-full h-3 shadow-inner">
+                    <div id="stat-xp-bar" class="xp-bar-fill h-3 rounded-full" style="width: 0%"></div>
+                </div>
+            </div>
+            
+            <!-- Streak -->
+            <div class="flex items-center space-x-3">
+                <div id="stat-streak-icon" class="streak-flame w-12 h-12 flex items-center justify-center text-gray-400">
+                    <svg class="w-8 h-8" xmlns="http://www.w3.org/2000/svg" fill="currentColor" viewBox="0 0 24 24" stroke-width="1.5" stroke="none"><path stroke-linecap="round" stroke-linejoin="round" d="M15.362 5.214A.75.75 0 0116.5 6.032v9.936a.75.75 0 01-1.138.618l-3.194-2.28a.75.75 0 010-1.236l3.194-2.28a.75.75 0 011.138-.618zM4.138 5.214A.75.75 0 015.25 6.032v9.936a.75.75 0 01-1.138.618l-3.194-2.28a.75.75 0 010-1.236l3.194-2.28A.75.75 0 014.138 5.214z" clip-rule="evenodd" fill-rule="evenodd"/></svg>
+                </div>
+                <div>
+                    <span class="text-sm text-gray-500 dark:text-gray-400">Study Streak</span>
+                    <p id="stat-streak" class="text-lg font-bold text-gray-900 dark:text-white">0 Days</p>
+                </div>
+            </div>
+        </section>
+
+        <!-- Card Creation Form -->
+        <section id="create-form-section" class="bg-white dark:bg-gray-800 rounded-2xl shadow-xl p-6 mb-10 transition-all duration-300">
+            <form id="add-card-form">
+                <h2 id="form-heading" class="text-2xl font-bold mb-5">Create a New Flashcard (+10 XP)</h2>
+                <div id="card-type-toggle" class="mb-4 grid grid-cols-3 gap-2">
+                    <button type="button" data-type="text" class="card-type-btn flex-1 py-3 px-4 rounded-lg font-semibold text-sm transition-all duration-300 bg-blue-600 text-white shadow-md flex justify-center items-center gap-2 transform active:scale-95" title="Text Card">
+                        <svg class="w-5 h-5" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25H12" /></svg>
+                        <span class="hidden sm:inline">Text</span>
+                    </button>
+                    <button type="button" data-type="audio" class="card-type-btn flex-1 py-3 px-4 rounded-lg font-semibold text-sm transition-all duration-300 bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-300 dark:hover:bg-gray-600 flex justify-center items-center gap-2 transform active:scale-95" title="Audio Card">
+                         <svg class="w-5 h-5" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" /></svg>
+                         <span class="hidden sm:inline">Audio</span>
+                    </button>
+                    <button type="button" data-type="image" class="card-type-btn flex-1 py-3 px-4 rounded-lg font-semibold text-sm transition-all duration-300 bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-300 dark:hover:bg-gray-600 flex justify-center items-center gap-2 transform active:scale-95" title="Image Card">
+                        <svg class="w-5 h-5" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M2.25 15.75l5.159-5.159a2.25 2.25 0 013.182 0l5.159 5.159m-1.5-1.5l1.409-1.409a2.25 2.25 0 013.182 0l2.909 2.909m-18 3.75h16.5a1.5 1.5 0 001.5-1.5V6a1.5 1.5 0 00-1.5-1.5H3.75A1.5 1.5 0 002.25 6v12a1.5 1.5 0 001.5 1.5zm10.5-11.25h.008v.008h-.008V8.25zm.375 0a.375.375 0 11-.75 0 .375.375 0 01.75 0z" /></svg>
+                        <span class="hidden sm:inline">Image</span>
+                    </button>
+                </div>
+                <fieldset id="form-fieldset">
+                    <div class="mb-4">
+                        <label for="question-input" class="block text-sm font-medium text-gray-700 dark:text-gray-300">Question</label>
+                        <input type="text" id="question-input" placeholder="Enter the question or prompt" required class="mt-1 block w-full bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg shadow-sm py-3 px-4 text-base focus:outline-none focus:ring-2 focus:ring-blue-500 dark:focus:ring-blue-400 focus:border-transparent transition">
+                    </div>
+                    <div id="text-form-fields" class="form-section is-active mb-4">
+                        <label for="answer-input" class="block text-sm font-medium text-gray-700 dark:text-gray-300">Answer</Labe>
+                        <input type="text" id="answer-input" placeholder="Enter the text answer" class="mt-1 block w-full bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg shadow-sm py-3 px-4 text-base focus:outline-none focus:ring-2 focus:ring-blue-500 dark:focus:ring-blue-400 focus:border-transparent transition">
+                    </div>
+                    <div id="audio-form-fields" class="form-section mb-4">
+                        <label class="block text-sm font-medium text-gray-700 dark:text-gray-300">Answer</Labe>
+                        <div class="mt-1 flex flex-col sm:flex-row sm:items-center sm:space-x-4">
+                            <button type="button" id="record-btn" class="flex items-center justify-center w-full sm:w-auto px-5 py-3 rounded-lg font-semibold text-white bg-red-600 hover:bg-red-700 transition-all shadow-sm transform active:scale-95 hover:scale-105">
+                                <svg id="record-icon-mic" class="w-5 h-5 mr-2" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" /></svg>
+                                <svg id="record-icon-stop" class="w-5 h-5 mr-2 hidden" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8 7a1 1 0 00-1 1v4a1 1 0 001 1h4a1 1 0 001-1V8a1 1 0 00-1-1H8z" clip-rule="evenodd" /></svg>
+                                <span id="record-btn-text">Record Audio</span>
+                            </button>
+                            <p id="record-status" class="text-sm text-gray-600 dark:text-gray-400 mt-2 sm:mt-0">Click to start recording</p>
+                        </div>
+                        <div id="audio-preview-container" class="mt-4"></div>
+                    </div>
+                    <div id="image-form-fields" class="form-section mb-4">
+                        <label class="block text-sm font-medium text-gray-700 dark:text-gray-300">Answer</Labe>
+                        <input type="file" id="image-input" accept="image/*" class="mt-1 block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-blue-50 dark:file:bg-blue-900 file:text-blue-700 dark:file:text-blue-300 hover:file:bg-blue-100 dark:hover:file:bg-blue-800 transition">
+                        <div id="image-preview-container" class="mt-4"></div>
+                    </div>
+                </fieldset>
+                <p id="error-message" class="text-red-500 text-sm mb-4" style="display: none;">All fields are required.</p>
+                <div class="flex items-center space-x-3">
+                    <button type="submit" id="add-card-btn" class="w-full sm:w-auto flex items-center justify-center px-6 py-3 border border-transparent text-base font-medium rounded-lg shadow-lg text-white bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-700 hover:to-purple-700 focus:outline-none focus:ring-2 focus:ring-offset-2 dark:focus:ring-offset-gray-800 focus:ring-purple-500 transition-all duration-300 transform hover:scale-105 active:scale-95 disabled:opacity-70">
+                        <svg id="add-card-btn-icon" class="w-5 h-5 mr-2" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" clip-rule="evenodd" /></svg>
+                        <span id="add-card-btn-loader" class="loader hidden"></span>
+                        <span id="add-card-btn-text">Add Card</span>
+                    </button>
+                    <!-- NEW: Cancel Edit Button -->
+                    <button type="button" id="cancel-edit-btn" class="hidden w-full sm:w-auto px-6 py-3 border border-gray-300 dark:border-gray-600 text-base font-medium rounded-lg shadow-sm text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-700 hover:bg-gray-50 dark:hover:bg-gray-600 focus:outline-none focus:ring-2 focus:ring-offset-2 dark:focus:ring-offset-gray-800 focus:ring-indigo-500 transition-all transform active:scale-95">
+                        Cancel
+                    </button>
+                </div>
+            </form>
+        </section>
+
+        <!-- Flashcard Display Area -->
+        <main>
+            <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center mb-6 gap-4">
+                <h2 id="cards-heading" class="text-2xl font-bold">Your Flashcards (0)</h2>
+                <div class="flex space-x-3">
+                    <button id="achievements-btn" title="View Achievements" class="flex items-center justify-center px-5 py-3 font-semibold rounded-lg text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-700 shadow-lg transition-all duration-300 transform hover:scale-105 hover:bg-gray-50 dark:hover:bg-gray-600 active:scale-95">
+                        <svg class="w-5 h-5 mr-2" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M11.642 3.383a.75.75 0 01.525 1.29l-1.282 2.218.784.453.89-1.542a.75.75 0 011.29.525l-1.282 2.218.784.453.89-1.542a.75.75 0 011.29.525l-1.282 2.218.784.453.89-1.542a.75.75 0 011.29.525l-1.78 3.084a.75.75 0 01-1.29-.525l1.282-2.218-.784-.453-.89 1.542a.75.75 0 01-1.29-.525l1.282-2.218-.784-.453-.89 1.542a.75.75 0 01-1.29-.525l1.282-2.218-.784-.453-.89 1.542a.75.75 0 01-1.29-.525L10 3.05a.75.75 0 01.525-.692l.001-.001.002 0 .002 0h.004l.007 0a.749.749 0 01.018 0l.006 0h.003l.001 0c.003 0 .005.001.008.001l.005.001h.001c.002 0 .004.001.006.001h.001l.001 0a.25.25 0 00.003 0l.001 0h.001a.75.75 0 01.004 0l.001 0c.002 0 .003 0 .005 0l.001 0s.001 0 .001 0h.001l.005 0h.001l.005 0h.001l.004 0h.001c.002 0 .003 0 .005 0h.001l.004 0h.001c.002 0 .003 0 .004 0h.001c.002 0 .003 0 .004 0h.001l.003 0h.001c.002 0 .003 0 .004 0h.001l.003 0h.001l.003 0h.001c.001 0 .003 0 .004 0l.001 0h.003l.001 0h.003l.001 0 .002 0h.001l.003 0h.001c.001 0 .002 0 .003 0l.001 0 .002 0h.001l.002 0c.001 0 .002 0 .003 0l.001 0 .002 0c.001 0 .002 0 .002 0l.001 0 .002 0c.001 0 .002 0 .002 0h.001l.002 0c.001 0 .002 0 .002 0l.001 0 .002 0s.001 0 .002 0l.001 0c.001 0 .001 0 .002 0l.001 0c.001 0 .001 0 .002 0l.001 0c.001 0 .001 0 .002 0l.001 0c.001 0 .001 0 .001 0l.001 0c.001 0 .001 0 .001 0l.001 0c.001 0 .001 0 .001 0l.001 0c.001 0 .001 0 .001 0l.001 0c.001 0 .001 0 .001 0h.001l.001 0c.001 0 .001 0 .001 0l.001 0c.001 0 .001 0 .001 0l.001 0s0 0 .001 0l.001 0s0 0 .001 0l.001 0s0 0 0 0zm-1.12 4.413L9.36 3.682l-6.102 3.523 2.502 4.332 1.161-.67z" clip-rule="evenodd" /></svg>
+                        <span>Achievements</span>
+                    </button>
+                    <button id="start-review-btn" title="Start Review Session" class="flex items-center justify-center px-5 py-3 font-semibold rounded-lg text-white shadow-lg transition-all duration-300 transform hover:scale-105 pulse-gradient-bg disabled:opacity-50 disabled:animate-none disabled:bg-gray-500 active:scale-95">
+                        <svg class="w-5 h-5 mr-2" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M2 4.75A.75.75 0 012.75 4h14.5a.75.75 0 010 1.5H2.75A.75.75 0 012 4.75zm0 10.5a.75.75 0 01.75-.75h14.5a.75.75 0 010 1.5H2.75a.75.75 0 01-.75-.75zM2 10a.75.75 0 01.75-.75h14.5a.75.75 0 010 1.5H2.75A.75.75 0 012 10z" clip-rule="evenodd" /></svg>
+                        <span id="start-review-btn-text">Review (0)</span>
+                    </button>
+                </div>
+            </div>
+            <div id="flashcard-container" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                <!-- Flashcards will be dynamically inserted here -->
+            </div>
+        </main>
+    </div>
+
+    <!-- Review Modal -->
+    <div id="review-modal" class="modal hidden fixed inset-0 bg-gray-900 bg-opacity-80 dark:bg-opacity-90 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+        <div class="modal-content w-full max-w-lg">
+            <div id="review-card-scene" class="flashcard-scene h-72 mb-4">
+                <div id="review-card" class="flashcard relative w-full h-full">
+                    <div class="flashcard-face flashcard-face--front absolute w-full h-full bg-white dark:bg-gray-800 rounded-xl shadow-2xl p-6 flex flex-col justify-center items-center border border-gray-200 dark:border-gray-700">
+                        <span class="absolute top-4 left-4 text-sm font-bold uppercase text-blue-500 dark:text-blue-400">Question</span>
+                        <p id="review-question" class="text-2xl font-semibold text-center break-words"></p>
+                    </div>
+                    <div class="flashcard-face flashcard-face--back absolute w-full h-full bg-blue-50 dark:bg-gray-700 rounded-xl shadow-2xl p-6 flex flex-col justify-center items-center border border-blue-200 dark:border-gray-600">
+                        <span class="absolute top-4 left-4 text-sm font-bold uppercase text-green-600 dark:text-green-400">Answer</span>
+                        <div id="review-answer-content" class="w-full"></div>
+                    </div>
+                </div>
+            </div>
+            <div id="review-controls-flip" class="flex justify-center">
+                <button id="review-flip-btn" class="w-full py-3 px-6 rounded-lg text-white font-semibold bg-blue-600 hover:bg-blue-700 shadow-lg transition-transform transform hover:scale-105 active:scale-95">Show Answer</button>
+            </div>
+            <div id="review-controls-rating" class="hidden grid grid-cols-3 gap-3">
+                <button data-quality="0" class="review-rating-btn py-3 px-4 rounded-lg text-white font-semibold bg-red-500 hover:bg-red-600 shadow-lg transition-transform transform hover:scale-105 active:scale-95">Hard (+20 XP)</button>
+                <button data-quality="3" class="review-rating-btn py-3 px-4 rounded-lg text-white font-semibold bg-gray-500 hover:bg-gray-600 shadow-lg transition-transform transform hover:scale-105 active:scale-95">Good (+10 XP)</button>
+                <button data-quality="5" class="review-rating-btn py-3 px-4 rounded-lg text-white font-semibold bg-green-500 hover:bg-green-600 shadow-lg transition-transform transform hover:scale-105 active:scale-95">Easy (+5 XP)</button>
+            </div>
+            <!-- NEW: Review Progress Counter -->
+            <p id="review-progress" class="text-center text-sm text-gray-400 dark:text-gray-500 mt-4"></p>
+            
+            <button id="review-close-btn" title="Close Review" class="absolute top-4 right-4 text-gray-300 hover:text-white transition-all transform active:scale-90 hover:scale-110">
+                <svg class="w-8 h-8" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
+            </button>
+        </div>
+    </div>
+    
+    <!-- Achievements Modal -->
+    <div id="achievements-modal" class="modal hidden fixed inset-0 bg-gray-900 bg-opacity-80 dark:bg-opacity-90 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+        <div class="modal-content w-full max-w-lg bg-white dark:bg-gray-800 rounded-2xl shadow-2xl border border-gray-200 dark:border-gray-700">
+            <div class="flex justify-between items-center p-5 border-b border-gray-200 dark:border-gray-700">
+                <h2 class="text-2xl font-bold">Your Achievements</h2>
+                <button id="achievements-close-btn" title="Close Achievements" class="text-gray-400 dark:text-gray-500 hover:text-gray-700 dark:hover:text-gray-300 transition-all transform active:scale-90 hover:scale-110">
+                    <svg class="w-6 h-6" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
+                </button>
+            </div>
+            <div id="achievements-list" class="p-6 max-h-[60vh] overflow-y-auto space-y-4">
+                <!-- Achievements will be dynamically inserted here -->
+            </div>
+        </div>
+    </div>
+
+    <!-- NEW: Delete Confirmation Modal -->
+    <div id="delete-modal" class="modal hidden fixed inset-0 bg-gray-900 bg-opacity-80 dark:bg-opacity-90 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+        <div class="modal-content w-full max-w-sm bg-white dark:bg-gray-800 rounded-2xl shadow-2xl border border-gray-200 dark:border-gray-700 p-6">
+            <div class="text-center">
+                <div class="mx-auto flex-shrink-0 flex items-center justify-center h-12 w-12 rounded-full bg-red-100 dark:bg-red-900/50 sm:mx-0 sm:h-10 sm:w-10">
+                    <svg class="h-6 w-6 text-red-600 dark:text-red-400" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>
+                </div>
+                <h3 class="text-lg leading-6 font-bold text-gray-900 dark:text-white mt-4">Delete Flashcard</h3>
+                <div class="mt-2">
+                    <p class="text-sm text-gray-600 dark:text-gray-400">Are you sure you want to delete this card? This action cannot be undone.</p>
+                </div>
+            </div>
+            <div class="mt-6 flex flex-col sm:flex-row-reverse gap-3">
+                <button id="delete-confirm-btn" type="button" class="w-full inline-flex justify-center rounded-lg border border-transparent shadow-sm px-4 py-2 bg-red-600 text-base font-medium text-white hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-offset-2 dark:focus:ring-offset-gray-800 focus:ring-red-500 sm:w-auto sm:text-sm transition-all transform active:scale-95">
+                    Delete
+                </button>
+                <button id="delete-cancel-btn" type="button" class="w-full inline-flex justify-center rounded-lg border border-gray-300 dark:border-gray-600 shadow-sm px-4 py-2 bg-white dark:bg-gray-700 text-base font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-600 focus:outline-none focus:ring-2 focus:ring-offset-2 dark:focus:ring-offset-gray-800 focus:ring-indigo-500 sm:mt-0 sm:w-auto sm:text-sm transition-all transform active:scale-95">
+                    Cancel
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        document.addEventListener('DOMContentLoaded', () => {
+            // --- DOM Elements ---
+            const flashcardContainer = document.getElementById('flashcard-container');
+            const addCardForm = document.getElementById('add-card-form');
+            const questionInput = document.getElementById('question-input');
+            const errorMessage = document.getElementById('error-message');
+            const cardsHeading = document.getElementById('cards-heading');
+            const addCardBtn = document.getElementById('add-card-btn');
+            const addCardBtnText = document.getElementById('add-card-btn-text');
+            const addCardBtnIcon = document.getElementById('add-card-btn-icon');
+            const addCardBtnLoader = document.getElementById('add-card-btn-loader');
+            const cardTypeToggle = document.getElementById('card-type-toggle');
+            const toastContainer = document.getElementById('toast-container');
+            const formHeading = document.getElementById('form-heading');
+            const formFieldset = document.getElementById('form-fieldset');
+            const cancelEditBtn = document.getElementById('cancel-edit-btn');
+            const createFormSection = document.getElementById('create-form-section');
+
+            const formSections = { text: document.getElementById('text-form-fields'), audio: document.getElementById('audio-form-fields'), image: document.getElementById('image-form-fields') };
+            const inputs = { text: document.getElementById('answer-input'), audio: document.getElementById('record-btn'), image: document.getElementById('image-input') };
+
+            const recordBtn = document.getElementById('record-btn'), recordBtnText = document.getElementById('record-btn-text'), recordStatus = document.getElementById('record-status'), audioPreviewContainer = document.getElementById('audio-preview-container'), recordIconMic = document.getElementById('record-icon-mic'), recordIconStop = document.getElementById('record-icon-stop');
+            const imageInput = document.getElementById('image-input'), imagePreviewContainer = document.getElementById('image-preview-container');
+
+            // Review
+            const startReviewBtn = document.getElementById('start-review-btn'), startReviewBtnText = document.getElementById('start-review-btn-text'), reviewModal = document.getElementById('review-modal'), reviewModalContent = document.querySelector('#review-modal .modal-content'), reviewCardScene = document.getElementById('review-card-scene'), reviewCard = document.getElementById('review-card'), reviewQuestion = document.getElementById('review-question'), reviewAnswerContent = document.getElementById('review-answer-content'), reviewFlipBtn = document.getElementById('review-flip-btn'), reviewControlsFlip = document.getElementById('review-controls-flip'), reviewControlsRating = document.getElementById('review-controls-rating'), reviewCloseBtn = document.getElementById('review-close-btn'), reviewProgress = document.getElementById('review-progress');
+            
+            // Gamification
+            const statLevel = document.getElementById('stat-level'), statXp = document.getElementById('stat-xp'), statXpBar = document.getElementById('stat-xp-bar'), statStreak = document.getElementById('stat-streak'), statStreakIcon = document.getElementById('stat-streak-icon');
+            const achievementsBtn = document.getElementById('achievements-btn'), achievementsModal = document.getElementById('achievements-modal'), achievementsModalContent = document.querySelector('#achievements-modal .modal-content'), achievementsList = document.getElementById('achievements-list'), achievementsCloseBtn = document.getElementById('achievements-close-btn');
+
+            // Dark Mode
+            const darkModeToggle = document.getElementById('dark-mode-toggle');
+            const themeIconLight = document.getElementById('theme-icon-light');
+            const themeIconDark = document.getElementById('theme-icon-dark');
+            
+            // Delete Modal
+            const deleteModal = document.getElementById('delete-modal');
+            const deleteConfirmBtn = document.getElementById('delete-confirm-btn');
+            const deleteCancelBtn = document.getElementById('delete-cancel-btn');
+
+            // --- App State ---
+            let allFlashcards = [];
+            let cardType = 'text';
+            let isRecording = false, mediaRecorder, audioChunks = [], recordedAudioBlob = null;
+            let resizedImageDataUrl = null;
+            let reviewQueue = [], currentReviewCard = null, totalReviewCount = 0;
+            let userStats = {};
+            let unlockedAchievements = new Map();
+            let editingCardId = null; // NEW: For edit state
+
+            const XP_PER_LEVEL = 100;
+            const DAILY_GOAL_TARGET = 10;
+            const XP_REWARDS = { create: 10, review_hard: 20, review_good: 10, review_easy: 5 };
+
+            const ACHIEVEMENT_MAP = {
+                'FIRST_CARD': { name: 'Creator', desc: 'Create your first flashcard.', icon: 'M12 7.5L14.25 5.25M12 7.5L9.75 5.25M12 7.5V15M15 9.75L12.75 12M15 9.75L17.25 12M15 9.75H7.5M9 17.25L11.25 15M9 17.25L6.75 15M9 17.25V7.5' },
+                'TEN_CARDS': { name: 'Collector', desc: 'Create 10 flashcards.', icon: 'M2.25 7.125C2.25 6.504 2.754 6 3.375 6H6.75V4.125C6.75 3.504 7.254 3 7.875 3H16.125C16.746 3 17.25 3.504 17.25 4.125V18C17.25 18.621 16.746 19.125 16.125 19.125H7.875C7.254 19.125 6.75 18.621 6.75 18V16.125H3.375C2.754 16.125 2.25 15.621 2.25 15V7.125z' },
+                'FIRST_REVIEW': { name: 'Student', desc: 'Complete your first review.', icon: 'M12 6.042A8.967 8.967 0 006 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 016 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 016-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0018 18c-2.305 0-4.408.867-6 2.292m0-14.25v14.25' },
+                'STREAK_3': { name: 'On Fire!', desc: 'Reach a 3-day streak.', icon: 'M15.362 5.214A.75.75 0 0116.5 6.032v9.936a.75.75 0 01-1.138.618l-3.194-2.28a.75.75 0 010-1.236l3.194-2.28a.75.75 0 011.138-.618zM4.138 5.214A.75.75 0 015.25 6.032v9.936a.75.75 0 01-1.138.618l-3.194-2.28a.75.75 0 010-1.236l3.194-2.28A.75.75 0 014.138 5.214z' },
+                'DAILY_GOAL': { name: 'Daily Achiever', desc: `Complete your daily goal of ${DAILY_GOAL_TARGET} reviews.`, icon: 'M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z' }
+            };
+
+            // --- Database Setup ---
+            const db = new Dexie('FlashcardProDB');
+            db.version(1).stores({
+                flashcards: '++id, createdAt, reviewDueDate',
+                userStats: '&id', // Stores a single object with id: 'main'
+                achievements: '&id' // Stores unlocked achievements by id
+            });
+
+            // --- App Initialization ---
+            async function initializeApp() {
+                initDarkMode();
+                await loadUserStats();
+                await loadAchievements();
+                await loadFlashcards();
+                
+                renderStats();
+                updateReviewButton();
+                switchCardType('text');
+                
+                // Wire up all event listeners
+                addCardForm.addEventListener('submit', handleAddOrUpdateCard);
+                cancelEditBtn.addEventListener('click', cancelEdit);
+                flashcardContainer.addEventListener('click', handleCardClick);
+                cardTypeToggle.addEventListener('click', handleCardTypeSwitch);
+                recordBtn.addEventListener('click', handleRecordClick);
+                imageInput.addEventListener('change', handleFileChange);
+                
+                startReviewBtn.addEventListener('click', startReviewSession);
+                reviewCloseBtn.addEventListener('click', closeReview);
+                reviewFlipBtn.addEventListener('click', () => reviewCard.classList.add('is-flipped'));
+                reviewControlsRating.addEventListener('click', handleReviewRating);
+                
+                achievementsBtn.addEventListener('click', showAchievementsModal);
+                achievementsCloseBtn.addEventListener('click', () => achievementsModal.classList.add('hidden'));
+                
+                darkModeToggle.addEventListener('click', toggleDarkMode);
+                
+                deleteConfirmBtn.addEventListener('click', handleDeleteCard);
+                deleteCancelBtn.addEventListener('click', () => deleteModal.classList.add('hidden'));
+            }
+            initializeApp();
+
+            // --- Dark Mode Logic ---
+            function initDarkMode() {
+                const useDark = localStorage.theme === 'dark' || (!('theme' in localStorage) && window.matchMedia('(prefers-color-scheme: dark)').matches);
+                if (useDark) {
+                    document.documentElement.classList.add('dark');
+                    themeIconLight.classList.remove('hidden');
+                    themeIconDark.classList.add('hidden');
+                } else {
+                    document.documentElement.classList.remove('dark');
+                    themeIconLight.classList.add('hidden');
+                    themeIconDark.classList.remove('hidden');
+                }
+            }
+
+            function toggleDarkMode() {
+                if (document.documentElement.classList.contains('dark')) {
+                    document.documentElement.classList.remove('dark');
+                    localStorage.theme = 'light';
+                    themeIconLight.classList.add('hidden');
+                    themeIconDark.classList.remove('hidden');
+                } else {
+                    document.documentElement.classList.add('dark');
+                    localStorage.theme = 'dark';
+                    themeIconLight.classList.remove('hidden');
+                    themeIconDark.classList.add('hidden');
+                }
+            }
+
+            // --- Data Loading ---
+            async function loadUserStats() {
+                let stats = await db.userStats.get('main');
+                if (!stats) {
+                    stats = { id: 'main', level: 1, xp: 0, streak: 0, lastLogin: null, dailyGoalProgress: 0, dailyGoalTarget: DAILY_GOAL_TARGET };
+                    await db.userStats.put(stats);
+                }
+                userStats = stats;
+                await checkLoginStreak();
+            }
+
+            async function loadFlashcards() {
+                allFlashcards = await db.flashcards.orderBy('createdAt').reverse().toArray();
+                renderFlashcards();
+            }
+            
+            async function loadAchievements() {
+                const unlocked = await db.achievements.toArray();
+                unlockedAchievements = new Map(unlocked.map(ach => [ach.id, ach]));
+            }
+
+            // --- Rendering ---
+            const renderFlashcards = () => {
+                flashcardContainer.innerHTML = '';
+                cardsHeading.textContent = `Your Flashcards (${allFlashcards.length})`;
+                if (allFlashcards.length === 0) {
+                    flashcardContainer.innerHTML = `<div class="empty-state col-span-1 md:col-span-2 lg:col-span-3 text-center p-12 bg-white dark:bg-gray-800 rounded-2xl shadow-lg border-2 border-dashed border-gray-300 dark:border-gray-700"><h3 class="mt-4 text-xl font-bold text-gray-900 dark:text-white">No flashcards yet!</h3><p class="mt-1 text-base text-gray-600 dark:text-gray-400">Use the form above to create your first one.</p></div>`;
+                    return;
+                }
+                allFlashcards.forEach(cardData => flashcardContainer.appendChild(createCardElement(cardData)));
+            };
+
+            const createCardElement = (cardData) => {
+                const scene = document.createElement('div');
+                scene.className = 'flashcard-scene h-64 card-pop-in';
+                const card = document.createElement('div');
+                card.className = 'flashcard relative w-full h-full';
+                card.dataset.id = cardData.id;
+
+                let cardTypeTag;
+                if(cardData.type === 'audio') {
+                    cardTypeTag = `<span class="flex items-center justify-center w-6 h-6 rounded-full bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-300" title="Audio Card">
+                        <svg class="w-4 h-4" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" /></svg>
+                    </span>`;
+                } else if (cardData.type === 'image') {
+                    cardTypeTag = `<span class="flex items-center justify-center w-6 h-6 rounded-full bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-300" title="Image Card">
+                        <svg class="w-4 h-4" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M2.25 15.75l5.159-5.159a2.25 2.25 0 013.182 0l5.159 5.159m-1.5-1.5l1.409-1.409a2.25 2.25 0 013.182 0l2.909 2.909m-18 3.75h16.5a1.5 1.5 0 001.5-1.5V6a1.5 1.5 0 00-1.5-1.5H3.75A1.5 1.5 0 002.25 6v12a1.5 1.5 0 001.5 1.5zm10.5-11.25h.008v.008h-.008V8.25zm.375 0a.375.375 0 11-.75 0 .375.375 0 01.75 0z" /></svg>
+                    </span>`;
+                } else {
+                    cardTypeTag = `<span class="flex items-center justify-center w-6 h-6 rounded-full bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-300" title="Text Card">
+                        <svg class="w-4 h-4" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25H12" /></svg>
+                    </span>`;
+                }
+                
+                const isDue = cardData.reviewDueDate <= Date.now();
+                const dueTag = isDue ? `<span class="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-300">DUE</span>` : '';
+
+                const frontFace = document.createElement('div');
+                frontFace.className = 'flashcard-face flashcard-face--front absolute w-full h-full bg-white dark:bg-gray-800 rounded-xl shadow-lg hover:shadow-2xl p-5 flex flex-col justify-between border border-gray-200 dark:border-gray-700 transition-all duration-300 transform hover:scale-105 hover:-translate-y-1';
+                frontFace.innerHTML = `
+                    <div>
+                        <div class="flex justify-between items-center mb-2 gap-2">
+                            <span class="text-sm font-bold uppercase text-blue-500 dark:text-blue-400">Question</span>
+                            <div class="flex items-center flex-wrap gap-2">${dueTag}${cardTypeTag}</div>
+                        </div>
+                        <p class="card-content text-lg font-semibold text-gray-900 dark:text-white break-words overflow-y-auto max-h-32">${cardData.question}</p>
+                    </div>
+                    <div class="flex justify-between items-center mt-4">
+                        <span class="text-xs text-gray-500 dark:text-gray-400">Click to flip</span>
+                        <div class="flex items-center space-x-1">
+                            <!-- NEW: Edit Button -->
+                            <button class="edit-btn p-2 rounded-full text-gray-400 dark:text-gray-500 hover:text-blue-500 hover:bg-blue-100 dark:hover:bg-gray-700 transition-all transform active:scale-90 hover:scale-110" title="Edit card">
+                                <svg class="w-5 h-5" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0115.75 21H5.25A2.25 2.25 0 013 18.75V8.25A2.25 2.25 0 015.25 6H10" /></svg>
+                            </button>
+                            <button class="delete-btn p-2 rounded-full text-gray-400 dark:text-gray-500 hover:text-red-500 hover:bg-red-100 dark:hover:bg-gray-700 transition-all transform active:scale-90 hover:scale-110" title="Delete card">
+                                <svg class="w-5 h-5" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zM7 8a1 1 0 012 0v6a1 1 0 11-2 0V8zm5-1a1 1 0 00-1 1v6a1 1 0 102 0V8a1 1 0 00-1-1z" clip-rule="evenodd" /></svg>
+                            </button>
+                        </div>
+                    </div>`;
+
+                const backFace = document.createElement('div');
+                backFace.className = 'flashcard-face flashcard-face--back absolute w-full h-full bg-blue-50 dark:bg-gray-700 rounded-xl shadow-lg p-5 flex flex-col justify-between border border-blue-200 dark:border-gray-600 transition-all duration-300';
+                let answerContent = '';
+                if (cardData.type === 'text') answerContent = `<p class="card-content text-lg font-semibold text-gray-900 dark:text-white break-words overflow-y-auto max-h-40">${cardData.answer}</p>`;
+                else if (cardData.type === 'audio') answerContent = `<audio controls src="${cardData.audioDataUrl}" class="w-full">Your browser does not support the audio element.</audio>`;
+                else if (cardData.type === 'image') answerContent = `<img src="${cardData.imageDataUrl}" alt="Answer" class="rounded-lg object-contain max-h-40 w-full">`;
+                backFace.innerHTML = `<div><div class="flex justify-between items-center mb-2"><span class="text-sm font-bold uppercase text-green-600 dark:text-green-400">Answer</span></div>${answerContent}</div><span class="text-xs text-gray-500 dark:text-gray-400 mt-4">Click to flip back</span>`;
+                
+                card.appendChild(frontFace);
+                card.appendChild(backFace);
+                scene.appendChild(card);
+                return scene;
+            };
+            
+            function renderStats() {
+                const { level, xp, streak } = userStats;
+                statLevel.textContent = level;
+                const xpInLevel = xp % XP_PER_LEVEL;
+                statXp.textContent = `${xpInLevel} / ${XP_PER_LEVEL}`;
+                statXpBar.style.width = `${(xpInLevel / XP_PER_LEVEL) * 100}%`;
+                statStreak.textContent = `${streak} Day${streak === 1 ? '' : 's'}`;
+                
+                if (streak > 0) {
+                    statStreakIcon.classList.add('is-active', 'text-orange-500');
+                    statStreakIcon.classList.remove('text-gray-400');
+                    statStreakIcon.innerHTML = `<svg class="w-8 h-8" xmlns="http://www.w3.org/2000/svg" fill="currentColor" viewBox="0 0 24 24"><path d="M12.83,3.05C12.44,1.8,11.2,1.43,10.05,1.83C8.9,2.23,8.15,3.4,8.53,4.65C8.93,5.9,10.1,6.58,11.25,6.17C12.4,5.77,13.2,4.6,12.83,3.05M16.33,7.6C15.54,6.5,14.07,6.13,12.96,6.9C11.85,7.68,11.47,9.15,12.25,10.26C13.03,11.37,14.5,11.75,15.6,10.97C16.71,10.2,17.1,8.7,16.33,7.6M18.6,11.18C17.9,10.07,16.43,9.7,15.32,10.4C14.2,11.1,13.8,12.57,14.5,13.68C15.2,14.8,16.67,15.17,17.78,14.47C18.9,13.77,19.3,12.3,18.6,11.18M18.95,15.2C18.3,14.1,16.83,13.73,15.72,14.38C14.6,15.03,14.2,16.5,14.85,17.6C15.5,18.7,16.97,19.07,18.08,18.42C19.2,17.77,19.6,16.3,18.95,15.2M14.05,19.23C13.4,18.12,11.93,17.75,10.82,18.4C9.7,19.05,9.3,20.5,9.95,21.6C10.6,22.7,12.07,23.07,13.18,22.42C14.3,21.77,14.7,20.3,14.05,19.23Z"/></svg>`;
+                } else {
+                    statStreakIcon.classList.remove('is-active', 'text-orange-500');
+                    statStreakIcon.classList.add('text-gray-400');
+                    statStreakIcon.innerHTML = `<svg class="w-8 h-8" xmlns="http://www.w3.org/2000/svg" fill="currentColor" viewBox="0 0 24 24" stroke-width="1.5" stroke="none"><path stroke-linecap="round" stroke-linejoin="round" d="M15.362 5.214A.75.75 0 0116.5 6.032v9.936a.75.75 0 01-1.138.618l-3.194-2.28a.75.75 0 010-1.236l3.194-2.28a.75.75 0 011.138-.618zM4.138 5.214A.75.75 0 015.25 6.032v9.936a.75.75 0 01-1.138.618l-3.194-2.28a.75.75 0 010-1.236l3.194-2.28A.75.75 0 014.138 5.214z" clip-rule="evenodd" fill-rule="evenodd"/></svg>`;
+                }
+            }
+            
+            function showToast(message, type = 'success') {
+                const toast = document.createElement('div');
+                let bgColor = type === 'success' ? 'bg-green-500' : (type === 'info' ? 'bg-blue-500' : 'bg-red-500');
+                if (type === 'error') bgColor = 'bg-red-500';
+                
+                toast.className = `toast ${bgColor} text-white p-4 rounded-lg shadow-xl font-semibold transform`;
+                toast.textContent = message;
+                toastContainer.appendChild(toast);
+                setTimeout(() => {
+                    toast.classList.add('is-fading');
+                    toast.addEventListener('animationend', () => toast.remove());
+                }, 3000);
+            }
+
+            // --- Event Handlers ---
+            const handleAddOrUpdateCard = async (event) => {
+                event.preventDefault();
+                setFormLoading(true);
+                
+                const question = questionInput.value.trim();
+                if (!question) { showError("Question is required."); setFormLoading(false); return; }
+
+                let answerData = {};
+                if (cardType === 'text') {
+                    const answer = inputs.text.value.trim();
+                    if (!answer) { showError("Answer is required."); setFormLoading(false); return; }
+                    answerData = { answer };
+                } else if (cardType === 'audio') {
+                    if (editingCardId && !recordedAudioBlob) {
+                        // No new audio recorded, keep existing data (do nothing)
+                    } else if (!recordedAudioBlob) {
+                        showError("Please record an audio answer."); setFormLoading(false); return;
+                    } else {
+                        try { answerData.audioDataUrl = await blobToBase64(recordedAudioBlob); } catch (e) { showError("Error saving audio."); setFormLoading(false); return; }
+                    }
+                } else if (cardType === 'image') {
+                    if (editingCardId && !resizedImageDataUrl) {
+                        // No new image uploaded, keep existing data (do nothing)
+                    } else if (!resizedImageDataUrl) {
+                        showError("Please upload an image answer."); setFormLoading(false); return;
+                    } else {
+                        answerData.imageDataUrl = resizedImageDataUrl;
+                    }
+                }
+                
+                try {
+                    if (editingCardId) {
+                        // --- Update Existing Card ---
+                        const updates = { question, type: cardType, ...answerData };
+                        await db.flashcards.update(editingCardId, updates);
+                        showToast("Card updated!", "success");
+                        cancelEdit(); // Resets form
+                    } else {
+                        // --- Add New Card ---
+                        const newCardData = { 
+                            question, 
+                            type: cardType, 
+                            ...answerData, 
+                            createdAt: Date.now(), 
+                            reviewDueDate: Date.now(), 
+                            easinessFactor: 2.5, 
+                            interval: 1, 
+                            repetitions: 0 
+                        };
+                        await db.flashcards.add(newCardData);
+                        addCardForm.reset();
+                        resetFormUI();
+                        questionInput.focus();
+                        
+                        // Gamification
+                        await addXp(XP_REWARDS.create);
+                        await unlockAchievement('FIRST_CARD');
+                        showToast("Card created! (+10 XP)", "success");
+                    }
+                    
+                    await loadFlashcards(); // Reload all cards
+                    updateReviewButton();
+
+                } catch (error) {
+                    console.error("Error saving card: ", error);
+                    showError("Error saving card. Please try again.");
+                } finally {
+                    setFormLoading(false);
+                }
+            };
+            
+            function setFormLoading(isLoading) {
+                addCardBtn.disabled = isLoading;
+                formFieldset.disabled = isLoading;
+                addCardBtnLoader.classList.toggle('hidden', !isLoading);
+                addCardBtnIcon.classList.toggle('hidden', isLoading);
+                addCardBtnText.textContent = isLoading ? (editingCardId ? 'Saving...' : 'Adding...') : (editingCardId ? 'Save Changes' : 'Add Card');
+            }
+            
+            // NEW: Edit Card Logic
+            async function startEditCard(id) {
+                const card = allFlashcards.find(c => c.id === id);
+                if (!card) return;
+                
+                editingCardId = id;
+                
+                // Reset form state
+                resetFormUI();
+                
+                // Populate form
+                questionInput.value = card.question;
+                switchCardType(card.type);
+                
+                if (card.type === 'text') {
+                    inputs.text.value = card.answer;
+                } else if (card.type === 'audio') {
+                    audioPreviewContainer.innerHTML = `<p class="text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Current Answer:</p><audio controls src="${card.audioDataUrl}"></audio><p class="text-xs text-gray-500 dark:text-gray-400 mt-2">Record new audio to replace this.</p>`;
+                } else if (card.type === 'image') {
+                    imagePreviewContainer.innerHTML = `<p class="text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Current Answer:</p><img src="${card.imageDataUrl}" class="rounded-lg object-contain max-h-40 border dark:border-gray-600"><p class="text-xs text-gray-500 dark:text-gray-400 mt-2">Upload a new image to replace this.</p>`;
+                }
+                
+                // Update UI to "Edit Mode"
+                formHeading.textContent = 'Edit Flashcard';
+                addCardBtnText.textContent = 'Save Changes';
+                addCardBtnIcon.innerHTML = `<svg class="w-5 h-5 mr-2" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12.75l6 6 9-13.5" /></svg>`;
+                cancelEditBtn.classList.remove('hidden');
+                
+                // Scroll to form
+                createFormSection.scrollIntoView({ behavior: 'smooth' });
+            }
+            
+            // NEW: Cancel Edit Logic
+            function cancelEdit() {
+                editingCardId = null;
+                addCardForm.reset();
+                resetFormUI();
+                
+                formHeading.textContent = 'Create a New Flashcard (+10 XP)';
+                addCardBtnText.textContent = 'Add Card';
+                addCardBtnIcon.innerHTML = `<svg class="w-5 h-5 mr-2" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" clip-rule="evenodd" /></svg>`;
+                cancelEditBtn.classList.add('hidden');
+            }
+
+            function resetFormUI() {
+                switchCardType('text'); // Default to text
+                audioPreviewContainer.innerHTML = '';
+                imagePreviewContainer.innerHTML = '';
+                recordedAudioBlob = null;
+                resizedImageDataUrl = null;
+                imageInput.value = null; // Clear file input
+                inputs.text.value = '';
+                questionInput.value = '';
+            }
+
+            const handleCardClick = (event) => {
+                const deleteButton = event.target.closest('.delete-btn');
+                const editButton = event.target.closest('.edit-btn');
+                const cardElement = event.target.closest('.flashcard');
+                
+                if (!cardElement) return;
+                const cardId = Number(cardElement.dataset.id);
+
+                if (deleteButton) {
+                    showDeleteConfirmation(cardId);
+                    return;
+                }
+                
+                if (editButton) {
+                    startEditCard(cardId);
+                    return;
+                }
+                
+                // Handle flip
+                cardElement.classList.toggle('is-flipped');
+            };
+
+            // NEW: Delete Confirmation Logic
+            function showDeleteConfirmation(id) {
+                deleteModal.dataset.cardId = id;
+                deleteModal.classList.remove('hidden');
+            }
+            
+            async function handleDeleteCard() {
+                const id = Number(deleteModal.dataset.cardId);
+                if (!id) return;
+                
+                try {
+                    await db.flashcards.delete(id);
+                    await loadFlashcards();
+                    updateReviewButton();
+                    showToast("Card deleted.", "info");
+                } catch (error) {
+                    console.error("Error deleting card:", error);
+                    showError("Could not delete card.");
+                } finally {
+                    deleteModal.classList.add('hidden');
+                    deleteModal.dataset.cardId = '';
+                }
+            };
+            
+            function showError(message) {
+                showToast(message, 'error');
+            }
+
+            const handleCardTypeSwitch = (event) => {
+                const btn = event.target.closest('.card-type-btn');
+                if (!btn) return;
+                switchCardType(btn.dataset.type);
+            };
+
+            function switchCardType(type) {
+                cardType = type;
+                cardTypeToggle.querySelectorAll('.card-type-btn').forEach(btn => {
+                    const isSelected = btn.dataset.type === type;
+                    btn.classList.toggle('bg-blue-600', isSelected);
+                    btn.classList.toggle('text-white', isSelected);
+                    btn.classList.toggle('shadow-md', isSelected);
+                    btn.classList.toggle('bg-gray-200', !isSelected);
+                    btn.classList.toggle('dark:bg-gray-700', !isSelected);
+                    btn.classList.toggle('text-gray-700', !isSelected);
+                    btn.classList.toggle('dark:text-gray-300', !isSelected);
+                    btn.classList.toggle('hover:bg-gray-300', !isSelected);
+                    btn.classList.toggle('dark:hover:bg-gray-600', !isSelected);
+                    btn.classList.toggle('hover:scale-105', !isSelected);
+                });
+                for (const sectionType in formSections) {
+                    const isActive = sectionType === type;
+                    formSections[sectionType].classList.toggle('is-active', isActive);
+                    // Only require inputs if NOT editing (since we might keep old value)
+                    if(inputs[sectionType]) inputs[sectionType].required = isActive && !editingCardId;
+                }
+            }
+            
+            // --- Audio/Image Logic ---
+            const handleRecordClick = () => isRecording ? stopRecording() : startRecording();
+            const startRecording = async () => {
+                try {
+                    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                    isRecording = true, recordedAudioBlob = null, audioChunks = [];
+                    mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm' });
+                    mediaRecorder.ondataavailable = e => audioChunks.push(e.data);
+                    mediaRecorder.onstop = () => { recordedAudioBlob = new Blob(audioChunks, { type: 'audio/webm' }); showAudioPreview(recordedAudioBlob, true); stream.getTracks().forEach(track => track.stop()); };
+                    mediaRecorder.start();
+                    updateRecordButtonUI();
+                } catch (err) { showError("Could not access microphone. Please grant permission."); }
+            };
+            const stopRecording = () => { isRecording = false; mediaRecorder.stop(); updateRecordButtonUI(); };
+            
+            const showAudioPreview = (blobOrUrl, isNew = false) => {
+                const url = (blobOrUrl instanceof Blob) ? URL.createObjectURL(blobOrUrl) : blobOrUrl;
+                let title = isNew ? "New Recording:" : "Preview:";
+                if (editingCardId && !isNew) title = "Current Answer:";
+                audioPreviewContainer.innerHTML = `<p class="text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">${title}</p><audio controls src="${url}"></audio>`; 
+            };
+            
+            const updateRecordButtonUI = () => {
+                recordBtnText.textContent = isRecording ? 'Stop Recording' : 'Record Audio';
+                recordStatus.textContent = isRecording ? 'Recording...' : 'Click to start recording';
+                recordIconMic.classList.toggle('hidden', isRecording);
+                recordIconStop.classList.toggle('hidden', !isRecording);
+                recordBtn.classList.toggle('bg-red-600', !isRecording); 
+                recordBtn.classList.toggle('hover:bg-red-700', !isRecording);
+                recordBtn.classList.toggle('bg-gray-700', isRecording); 
+                recordBtn.classList.toggle('hover:bg-gray-800', isRecording);
+            };
+            
+            const handleFileChange = (event) => {
+                const file = event.target.files[0];
+                if (!file) { resizedImageDataUrl = null; imagePreviewContainer.innerHTML = ''; return; }
+                if (file.size > 5 * 1024 * 1024) { showError('File is too large (max 5MB).'); imageInput.value = null; return; }
+                resizeImage(file, 800, 800).then(dataUrl => {
+                    resizedImageDataUrl = dataUrl;
+                    imagePreviewContainer.innerHTML = `<p class="text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">New Image Preview:</p><img src="${dataUrl}" class="rounded-lg object-contain max-h-40 border dark:border-gray-600">`;
+                }).catch(err => { showError('Could not process image.'); resizedImageDataUrl = null; imagePreviewContainer.innerHTML = ''; });
+            };
+
+            function resizeImage(file, maxWidth, maxHeight) {
+                return new Promise((resolve, reject) => {
+                    const img = new Image();
+                    img.src = URL.createObjectURL(file);
+                    img.onload = () => {
+                        let w = img.width, h = img.height;
+                        if (w > h) { if (w > maxWidth) { h = Math.round((h * maxWidth) / w); w = maxWidth; } }
+                        else { if (h > maxHeight) { w = Math.round((w * maxHeight) / h); h = maxHeight; } }
+                        const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h;
+                        const ctx = canvas.getContext('2d'); ctx.drawImage(img, 0, 0, w, h);
+                        resolve(canvas.toDataURL('image/jpeg', 0.8)); // Compress
+                    };
+                    img.onerror = (err) => reject(err);
+                });
+            }
+            
+            // --- Gamification Logic ---
+            
+            async function addXp(amount) {
+                userStats.xp += amount;
+                const newLevel = Math.floor(userStats.xp / XP_PER_LEVEL) + 1;
+                
+                if (newLevel > userStats.level) {
+                    userStats.level = newLevel;
+                    showToast(`Level Up! You've reached Level ${newLevel}!`, 'info');
+                }
+                
+                await db.userStats.put(userStats);
+                renderStats();
+            }
+
+            async function checkLoginStreak() {
+                const today = new Date().setHours(0, 0, 0, 0);
+                const lastLogin = userStats.lastLogin ? new Date(userStats.lastLogin).setHours(0, 0, 0, 0) : null;
+                const yesterday = new Date(today).setDate(new Date(today).getDate() - 1);
+
+                let newStreak = userStats.streak;
+                let dailyProgress = userStats.dailyGoalProgress;
+
+                if (lastLogin === today) {
+                    // Already logged in today.
+                } else if (lastLogin === yesterday) {
+                    // Logged in yesterday. Increment streak.
+                    newStreak++;
+                    dailyProgress = 0; // Reset daily goal
+                    showToast(`Streak extended: ${newStreak} days!`, 'info');
+                } else {
+                    // Missed a day or first login.
+                    newStreak = 1; // Start new streak
+                    dailyProgress = 0; // Reset daily goal
+                }
+                
+                userStats.streak = newStreak;
+                userStats.lastLogin = today;
+                userStats.dailyGoalProgress = dailyProgress;
+                
+                await db.userStats.put(userStats);
+                
+                if (newStreak >= 3) await unlockAchievement('STREAK_3');
+            }
+
+            async function updateDailyGoal(amount) {
+                if (userStats.dailyGoalProgress >= userStats.dailyGoalTarget) return; // Goal already met
+                
+                userStats.dailyGoalProgress += amount;
+                if (userStats.dailyGoalProgress >= userStats.dailyGoalTarget) {
+                    await unlockAchievement('DAILY_GOAL');
+                }
+                await db.userStats.put(userStats);
+            }
+
+            async function unlockAchievement(id) {
+                if (!ACHIEVEMENT_MAP[id] || unlockedAchievements.has(id)) return;
+                
+                const newAchievement = { id, unlockedAt: Date.now() };
+                await db.achievements.put(newAchievement);
+                unlockedAchievements.set(id, newAchievement);
+                showToast(`Achievement Unlocked: ${ACHIEVEMENT_MAP[id].name}!`, 'success');
+            }
+
+            function showAchievementsModal() {
+                achievementsList.innerHTML = ''; // Clear list
+                if (Object.keys(ACHIEVEMENT_MAP).length === 0) {
+                    achievementsList.innerHTML = '<p class="text-gray-500 dark:text-gray-400">No achievements defined yet.</p>';
+                    return;
+                }
+                
+                for (const id in ACHIEVEMENT_MAP) {
+                    const ach = ACHIEVEMENT_MAP[id];
+                    const isUnlocked = unlockedAchievements.has(id);
+                    
+                    const el = document.createElement('div');
+                    el.className = `flex items-center space-x-4 p-4 rounded-lg transition-all ${isUnlocked ? 'bg-green-50 dark:bg-green-900/50 border border-green-200 dark:border-green-700' : 'bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 opacity-60'}`;
+                    
+                    el.innerHTML = `
+                        <div class="flex-shrink-0 w-12 h-12 rounded-full ${isUnlocked ? 'bg-green-500 text-white' : 'bg-gray-300 dark:bg-gray-600 text-gray-500 dark:text-gray-400'} flex items-center justify-center">
+                            <svg class="w-6 h-6" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="${ach.icon}" />
+                            </svg>
+                        </div>
+                        <div>
+                            <h3 class="font-bold ${isUnlocked ? 'text-green-800 dark:text-green-300' : 'text-gray-800 dark:text-gray-200'}">${ach.name}</h3>
+                            <p class="text-sm ${isUnlocked ? 'text-green-600 dark:text-green-400' : 'text-gray-500 dark:text-gray-400'}">${ach.desc}</p>
+                            ${isUnlocked ? `<p class="text-xs text-gray-400 dark:text-gray-500">Unlocked: ${new Date(unlockedAchievements.get(id).unlockedAt).toLocaleDateString()}</p>` : ''}
+                        </div>
+                    `;
+                    achievementsList.appendChild(el);
+                }
+                achievementsModal.classList.remove('hidden');
+            }
+
+            // --- Spaced Repetition (Review) Logic ---
+            function updateReviewButton() {
+                const now = Date.now();
+                const dueCards = allFlashcards.filter(card => card.reviewDueDate <= now);
+                startReviewBtnText.textContent = `Review (${dueCards.length})`;
+                startReviewBtn.disabled = dueCards.length === 0;
+            }
+
+            function startReviewSession() {
+                const now = Date.now();
+                reviewQueue = allFlashcards.filter(card => card.reviewDueDate <= now).sort(() => Math.random() - 0.5);
+                totalReviewCount = reviewQueue.length; // NEW
+                if (reviewQueue.length === 0) { showError("No cards are due for review!"); return; }
+                reviewModal.classList.remove('hidden');
+                showNextReviewCard();
+            }
+
+            function showNextReviewCard() {
+                if (reviewQueue.length === 0) { closeReview(); showToast("Review session complete!", "success"); return; }
+                currentReviewCard = reviewQueue.shift();
+                
+                // NEW: Update progress
+                reviewProgress.textContent = `${totalReviewCount - reviewQueue.length} / ${totalReviewCount}`;
+
+                reviewCard.classList.remove('is-flipped');
+                reviewControlsFlip.classList.remove('hidden');
+                reviewControlsRating.classList.add('hidden');
+                reviewQuestion.textContent = currentReviewCard.question;
+                reviewAnswerContent.innerHTML = '';
+                if (currentReviewCard.type === 'text') reviewAnswerContent.innerHTML = `<p class="text-2xl font-semibold text-center break-words">${currentReviewCard.answer}</p>`;
+                else if (currentReviewCard.type === 'audio') reviewAnswerContent.innerHTML = `<audio controls src="${currentReviewCard.audioDataUrl}" class="w-full"></audio>`;
+                else if (currentReviewCard.type === 'image') reviewAnswerContent.innerHTML = `<img src="${currentReviewCard.imageDataUrl}" alt="Answer" class="rounded-lg object-contain max-h-48 w-full mx-auto">`;
+            }
+            
+            reviewFlipBtn.addEventListener('click', () => {
+                reviewCard.classList.add('is-flipped');
+                reviewControlsFlip.classList.add('hidden');
+                reviewControlsRating.classList.remove('hidden');
+            });
+            
+            async function handleReviewRating(event) {
+                const btn = event.target.closest('.review-rating-btn');
+                if (!btn) return;
+                
+                const quality = parseInt(btn.dataset.quality, 10);
+                let { easinessFactor, interval, repetitions, id } = currentReviewCard;
+                let xpGained = 0;
+                
+                if (quality < 3) {
+                    repetitions = 0; interval = 1; xpGained = XP_REWARDS.review_hard;
+                } else {
+                    repetitions += 1;
+                    if (repetitions === 1) interval = 1;
+                    else if (repetitions === 2) interval = 6;
+                    else interval = Math.round(interval * easinessFactor);
+                    xpGained = (quality === 3) ? XP_REWARDS.review_good : XP_REWARDS.review_easy;
+                }
+                
+                easinessFactor = easinessFactor + (0.1 - (5 - quality) * (0.08 + (5 - quality) * 0.02));
+                if (easinessFactor < 1.3) easinessFactor = 1.3;
+                const reviewDueDate = Date.now() + (interval * 86400000); // msInDay
+
+                try {
+                    await db.flashcards.update(id, { easinessFactor, interval, repetitions, reviewDueDate });
+                    await addXp(xpGained);
+                    await updateDailyGoal(1);
+                    await unlockAchievement('FIRST_REVIEW');
+                    showNextReviewCard();
+                } catch (err) {
+                    console.error("Error updating card review:", err);
+                    showError("Error saving review.");
+                }
+            }
+            
+            async function closeReview() {
+                reviewModal.classList.add('hidden');
+                reviewQueue = [];
+                currentReviewCard = null;
+                totalReviewCount = 0;
+                reviewProgress.textContent = ''; // Clear progress
+                // Reload cards from DB to update "DUE" tags
+                await loadFlashcards();
+                updateReviewButton();
+            }
+
+    
+            // --- Helpers ---
+            function blobToBase64(blob) {
+                return new Promise((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.readAsDataURL(blob);
+                    reader.onloadend = () => resolve(reader.result);
+                    reader.onerror = error => reject(error);
+                });
+            }
+        });
+    </script>
+</body>
+</html>
+
